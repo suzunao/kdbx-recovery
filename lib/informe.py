@@ -8,15 +8,13 @@ Analiza la copia (solo lectura) y emite un Markdown con:
   - conclusiones y límites
 """
 import argparse
-import hashlib
 import os
-import struct
 import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from comun import Volcado, find_offsets, find_marker, cajas_fin  # noqa: E402
-from carvar_fotos import FORMATOS, extraer_jpeg, extraer_png  # noqa: E402
+from carvar_fotos import FORMATOS  # noqa: E402
 from carvar_kdbx import inspeccionar as inspeccionar_kdbx  # noqa: E402
 
 KDBX = bytes([0x03, 0xD9, 0xA2, 0x9A, 0x67, 0xFB, 0x4B, 0xB5])

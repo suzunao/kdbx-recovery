@@ -24,7 +24,6 @@ import re
 import shutil
 import subprocess
 import sys
-import time
 
 
 def log(*a):
@@ -210,6 +209,13 @@ def main():
     if base is None:
         log("ERROR: no encuentro la CLI de KeePassXC.")
         log("  Instale:  sudo snap install keepassxc")
+        log("  Sin la CLI todavía puede revisar la estructura de cada archivo")
+        log("  (cabecera, cifrado, KDF y si el stream está completo) con:")
+        destino = (os.path.join(args.dir, "*.kdbx") if args.dir
+                   else args.archivo)
+        log("     python3 %s %s"
+            % (os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                            "kdbx_info.py"), destino))
         return 1
     log(f"CLI: {' '.join(base)}")
     log(f"Archivos: {len(rutas)} en {args.dir or args.archivo}")
@@ -245,7 +251,7 @@ def main():
 
         if estado == "OK":
             ok_total += 1
-            log(f"  ✅ ABRE CORRECTAMENTE")
+            log("  ✅ ABRE CORRECTAMENTE")
             for k, etiqueta in (("cifrado", "Cifrado"), ("kdf", "KDF"),
                                 ("grupos", "Grupos"), ("apuntes", "Apuntes")):
                 if k in res:

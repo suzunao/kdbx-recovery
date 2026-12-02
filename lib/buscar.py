@@ -24,6 +24,26 @@ def log(*a):
     print(*a, flush=True)
 
 
+def iterar_coincidencias(dump, patron, tramo=8 << 20, solape=4096):
+    """Genera (offset_absoluto, match) recorriendo el volcado por tramos.
+
+    Cada tramo se lee con `solape` bytes de más para no partir una coincidencia
+    en la frontera. Las coincidencias que empiezan dentro del solape se
+    descartan aquí: ya se habrán contado en el tramo anterior, así que contarlas
+    otra vez duplicaría el resultado.
+    """
+    pos = 0
+    while pos < dump.size:
+        data = dump.read(pos, tramo + solape)
+        if not data:
+            break
+        for m in patron.finditer(data):
+            if m.start() >= tramo:
+                continue
+            yield pos + m.start(), m
+        pos += tramo
+
+
 def main():
     ap = argparse.ArgumentParser(description="Buscar cadenas en el volcado")
     ap.add_argument("--volcado", required=True)
@@ -51,50 +71,39 @@ def main():
 
     log(f"=== Búsqueda: {etiqueta} ===")
     log(f"  volcado: {dump.size / 2**30:.2f} GiB")
+    if args.max < 1:
+        log("ERROR: --max debe ser 1 o más")
+        return 1
+    if args.contexto < 0:
+        log("ERROR: --contexto no puede ser negativo")
+        return 1
     t0 = time.time()
 
-    # lectura por tramos con solape para no partir coincidencias
-    CH = 8 << 20
-    ov = 4096
-    pos = 0
     n = 0
     lineas = []
-    while pos < dump.size:
-        data = dump.read(pos, CH + ov)
-        if not data:
-            break
-        for m in pat.finditer(data):
-            off = pos + m.start()
-            if off < pos and pos > 0:
-                continue          # coincidencia del solape ya contada
-            n += 1
-            if n > args.max:
-                break
-            phys = dump.phys(off)
-            ctx = b""
-            if args.contexto:
-                a = max(0, m.start() - args.contexto)
-                b = min(len(data), m.end() + args.contexto)
-                ctx = data[a:b]
-            linea = (f"[{n}] off={off} "
-                     f"phys={hex(phys) if phys is not None else 'swap/?'} "
-                     f"len={m.end() - m.start()}")
-            if ctx:
-                safe = bytes(c if 32 <= c < 127 else 46 for c in ctx)
-                linea += f"\n     ctx: {safe.decode('ascii')}"
-            else:
-                safe = bytes(c if 32 <= c < 127 else 46
-                             for c in data[m.start():m.end()])
-                linea += f"  {safe.decode('ascii')}"
-            lineas.append(linea)
-            if n % 20 == 0:
-                log(f"  ... {n} coincidencias ({time.time() - t0:.0f} s)")
-            if n >= args.max:
-                break
+    for off, m in iterar_coincidencias(dump, pat):
         if n >= args.max:
             log("  (límite alcanzado; use --max para ampliar)")
             break
-        pos += CH
+        n += 1
+        phys = dump.phys(off)
+        ctx = b""
+        if args.contexto:
+            ini = max(0, off - args.contexto)
+            ctx = dump.read(ini, (m.end() - m.start()) + 2 * args.contexto)
+        linea = (f"[{n}] off={off} "
+                 f"phys={hex(phys) if phys is not None else 'swap/?'} "
+                 f"len={m.end() - m.start()}")
+        if ctx:
+            safe = bytes(c if 32 <= c < 127 else 46 for c in ctx)
+            linea += f"\n     ctx: {safe.decode('ascii')}"
+        else:
+            safe = bytes(c if 32 <= c < 127 else 46
+                         for c in m.group(0))
+            linea += f"  {safe.decode('ascii')}"
+        lineas.append(linea)
+        if n % 20 == 0:
+            log(f"  ... {n} coincidencias ({time.time() - t0:.0f} s)")
     dump.close()
 
     out = args.out or os.path.join(args.volcado, "busquedas.txt")

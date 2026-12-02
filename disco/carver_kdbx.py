@@ -157,7 +157,8 @@ def inspeccionar(le, off, max_stream=MAX_STREAM, max_bloque=MAX_BLOQUE):
     while True:
         blk = le.read(off + p, 36)
         if len(blk) < 36:
-            return ("CABECERA OK, STREAM CORTADO", ver, p + len(blk))
+            return ("CABECERA OK, STREAM CORTADO", ver,
+                    min(p + len(blk), max(0, le.tam - off)))
         blen = struct.unpack_from("<I", blk, 32)[0]
         if blen == 0:
             return ("KDBX4 ESTRUCTURA COMPLETA", ver, p + 36)
@@ -309,6 +310,7 @@ def main(argv=None, preparada=False):
             destino = os.path.join(candidatos, nombre)
             escritos, sha = extraer(le, off, tam, destino)
             if escritos < 16:
+                os.unlink(destino)        # no dejar un archivo fuera del índice
                 continue
             if sha in vistos:
                 os.unlink(destino)

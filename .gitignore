@@ -12,7 +12,5 @@ __pycache__/
 .codex/
 
 # Material de desarrollo local
-/tests/
 /laboratorio-vm/
-test_*.py
 *.log

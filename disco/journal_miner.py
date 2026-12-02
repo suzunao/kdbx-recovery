@@ -830,6 +830,30 @@ _num_cand = 0
 _escritos = 0
 
 
+def reiniciar():
+    """Descarta el estado global (pruebas, reejecuciones en el mismo proceso)."""
+    global _fh, _tam_dev, _SB, _GDT, _BS, _TABLAS, _INICIOS, _MAPA, _JSB
+    global _num_cand, _escritos, _DISPOSITIVO
+    if _fh is not None:
+        try:
+            _fh.close()
+        except OSError:
+            pass
+    _fh = None
+    _tam_dev = 0
+    _SB = None
+    _GDT = {}
+    _BS = 0
+    _TABLAS = None
+    _INICIOS = []
+    _MAPA = None
+    _JSB = None
+    _JCACHE["ini"], _JCACHE["dat"] = -1, b""
+    _num_cand = _escritos = 0
+    _DISPOSITIVO = None
+    _LOG.clear()
+
+
 def main(argv=None, preparada=False):
     global _DISPOSITIVO, _CAND, _num_cand, _escritos, _MAPA, _JSB
     ap = argparse.ArgumentParser(
@@ -876,8 +900,9 @@ def main(argv=None, preparada=False):
     log("  imágenes de inode válidas: %d inodo(s), %d imagen(es)"
         % (len(imgs), sum(len(v) for v in imgs.values())))
     if ventana[0]:
-        f = lambda s: datetime.datetime.fromtimestamp(s).strftime("%F %T")
-        log("  ventana del journal: %s .. %s" % (f(ventana[0]), f(ventana[1])))
+        def fmt(s):
+            return datetime.datetime.fromtimestamp(s).strftime("%F %T")
+        log("  ventana del journal: %s .. %s" % (fmt(ventana[0]), fmt(ventana[1])))
 
     # ------------------------------------------------- reconstrucción
     log("\n=== Reconstrucción de candidatos ===")
@@ -887,13 +912,22 @@ def main(argv=None, preparada=False):
         try:
             import csv as _csv
             with open(csv_path, newline="") as f:
-                for fila in _csv.reader(f):
-                    if len(fila) >= 6 and len(fila[5]) == 64 \
-                            and all(c in "0123456789abcdefABCDEF" for c in fila[5]):
-                        csv_sha.add(fila[5])
+                lector = _csv.reader(f)
+                cabecera = next(lector, None) or []
+                col = next((i for i, nombre in enumerate(cabecera)
+                            if nombre.strip().lower().startswith("sha256")),
+                           None)
+                if col is not None:
+                    for fila in lector:
+                        if len(fila) <= col:
+                            continue
+                        sha = fila[col].strip().lower()
+                        if len(sha) == 64 and all(c in "0123456789abcdef"
+                                                  for c in sha):
+                            csv_sha.add(sha)
             log("  cruzando con %d sha256 de kdbx.csv" % len(csv_sha))
-        except Exception:
-            pass
+        except (OSError, ValueError, UnicodeDecodeError):
+            log("  AVISO: kdbx.csv ilegible; no se cruzan duplicados")
 
     informe = []
     nom_por_ino = {}
@@ -992,7 +1026,7 @@ def main(argv=None, preparada=False):
     log("  candidatos   → %s (%d ficheros, %.2f GiB)"
         % (_CAND, _num_cand, _escritos / (1 << 30)))
     log("=== Fin minador del journal (%.0f s) ===" % (time.time() - t0))
-    if not preparada:
+    if not preparada and os.path.exists("INCOMPLETA"):
         os.unlink("INCOMPLETA")
     return 0
 

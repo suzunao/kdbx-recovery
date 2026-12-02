@@ -1,0 +1,14 @@
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["lib", "disco"]
+addopts = "-ra"
+
+[tool.ruff]
+target-version = "py39"
+line-length = 88
+
+[tool.ruff.lint]
+# Solo lo que rompe el código: errores y nombres sin usar. El estilo del
+# proyecto (envoltura a 79 columnas, mensajes en español) se mantiene a mano.
+select = ["E4", "E7", "E9", "F"]
+ignore = ["E741"]

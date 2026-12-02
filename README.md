@@ -83,7 +83,26 @@ KeePassXC pedirá la contraseña. Si usabas un archivo de clave o un dispositivo
 | `INCOMPLETA` o `.parcial` | La sesión sigue en curso o terminó con un fallo. Revisa el error y el espacio libre antes de repetirla en una sesión nueva. |
 | Cero candidatos | Comprueba que elegiste la partición correcta. La reutilización de bloques, TRIM, un journal sobrescrito o una característica ext4 sin soporte pueden impedir la recuperación. |
 
+### Revisar un candidato antes de abrirlo
+
+`lib/kdbx_info.py` describe una base sin pedir la contraseña: versión, cifrado, compresión, parámetros del KDF y si el stream de bloques termina donde debe. Sirve cuando todavía no tienes KeePassXC a mano o cuando quieres distinguir dos versiones de la misma base por su cabecera.
+
+```bash
+python3 lib/kdbx_info.py resultados/candidatos/*.kdbx
+python3 lib/kdbx_info.py --json resultados/candidatos/base.kdbx
+```
+
+La salida indica `sha256 OK` cuando la cabecera cuadra con su propio hash. Eso no confirma que la contraseña abra el archivo: la prueba definitiva sigue siendo abrirlo con KeePassXC.
+
 El minador admite un journal interno y extents de archivo almacenados directamente en el inodo. El repositorio incluye también un menú de análisis de memoria para equipos que siguen encendidos. La captura de RAM es un procedimiento distinto y el contenido cambia durante la adquisición. [Metodología](METODOLOGIA.md) · [Referencia del módulo de disco](disco/README.md).
+
+## Pruebas
+
+Las pruebas construyen imágenes ext4/JBD2 y bases KDBX sintéticas en un directorio temporal: no tocan discos ni necesitan una base real.
+
+```bash
+python3 -m pytest
+```
 
 ## Colaborar
 

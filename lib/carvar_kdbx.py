@@ -11,6 +11,9 @@ Carver genérico para volcados creados por este proyecto:
   KDBX3       = firma + ver(4) + TLVs [tipo1][len2][val] hasta tipo 0
                 + payload cifrado (el final no es visible sin clave/metadatos)
 
+La cabecera y el recorrido del stream los resuelve `kdbx_info`, el mismo
+parser que usan el carver de disco y la herramienta de inspección.
+
 Valida la cabecera con SHA-256 real (descarta firmas falsas), camina el
 stream de bloques hasta el terminador y clasifica:
 
@@ -30,105 +33,98 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import kdbx_info  # noqa: E402
 from comun import Volcado, find_offsets  # noqa: E402
 
-KDBX = bytes([0x03, 0xD9, 0xA2, 0x9A, 0x67, 0xFB, 0x4B, 0xB5])
-MAX_STREAM = 128 << 20     # 128 MiB máx. por base (KDBX grandes son raros)
+KDBX = kdbx_info.SIGNATURA
+MAX_STREAM = kdbx_info.MAX_STREAM     # 128 MiB máx. por base (KDBX grandes son raros)
 
 
 def log(*a):
     print(*a, flush=True)
 
 
-# --------------------------------------------------------------- parsers
-def _tlvs(head, pos, major):
-    """Recorre TLVs KDBX 2/3 (len2) o KDBX4 (len4)."""
-    ancho = 4 if major >= 4 else 2
-    fmt = "<I" if ancho == 4 else "<H"
-    campos = {}
-    while pos + 1 + ancho <= len(head):
-        t = head[pos]
-        ln = struct.unpack_from(fmt, head, pos + 1)[0]
-        ini = pos + 1 + ancho
-        if ln > (1 << 20) or ini + ln > len(head):
-            return None, campos
-        campos.setdefault(t, []).append(head[ini:ini + ln])
-        pos = ini + ln
-        if t == 0:                      # EndOfHeader
-            return pos, campos
-    return None, campos
-
-
-def _plausible(major, campos):
-    req = {2, 3, 4, 7, 11} if major >= 4 else {2, 3, 4, 5, 6, 7, 8, 9, 10}
-    return (req.issubset(campos) and len(campos[2][0]) == 16
-            and len(campos[3][0]) == 4 and len(campos[4][0]) == 32)
-
-
 def inspeccionar(dump, off):
-    """Devuelve (estado, version) o None si no es KDBX real."""
-    head = dump.read(off, 1 << 20)
-    if len(head) < 44 or head[:8] != KDBX:
+    """Valida la ocurrencia en `off`.
+
+    Devuelve (estado, version, longitud) o None si no es KDBX. `longitud` es
+    el tamaño exacto del candidato desde `off` cuando se conoce; nunca es un
+    offset absoluto del volcado.
+    """
+    head = dump.read(off, kdbx_info.MAX_CABECERA)
+    if len(head) < 16 or head[:8] != KDBX:
         return None
     minor, major = struct.unpack_from("<HH", head, 8)
     if major not in (3, 4) or minor > 9:
         return None
+    ver = "v%d.%d" % (major, minor)
 
-    fin, campos = _tlvs(head, 12, major)
-    if fin is None:
-        return "CABECERA PARCIAL", f"v{major}.{minor}"
-    if not _plausible(major, campos):
-        return "FALSA (campos implausibles)", f"v{major}.{minor}"
+    fin = None
+    try:
+        cab = kdbx_info.cabecera(head)
+        fin = cab["fin"]
+    except kdbx_info.CabeceraInvalida:
+        # sin terminador TLV la cabecera está cortada; con terminador y campos
+        # imposibles la firma era casual
+        fin, _campos = kdbx_info.leer_tlvs(head, 12, major)
+        if fin is None:
+            return kdbx_info.ESTADO_PARCIAL, ver, None
+        return kdbx_info.ESTADO_FALSA_CAMPOS, ver, None
 
     if major < 4:
-        return "KDBX3 CANDIDATO, LONGITUD DESCONOCIDA", f"v{major}.{minor}"
+        return (kdbx_info.ESTADO_KDBX3, ver,
+                min(max(0, dump.size - off), MAX_STREAM))
 
-    # ---- validación criptográfica de la cabecera
+    if len(head) < fin + 32:
+        # cortada antes del SHA-256: no se puede validar
+        return kdbx_info.ESTADO_PARCIAL, ver, fin
     if hashlib.sha256(head[:fin]).digest() != head[fin:fin + 32]:
-        return "FALSA (sha256 no coincide)", f"v{major}.{minor}"
+        return kdbx_info.ESTADO_FALSA_SHA, ver, None
 
-    p = fin + 64                        # 32 hash + 32 HMAC
-    hdr_estado = "CABECERA OK"
-
-    # ---- caminar bloques hasta terminador
-    # bloque = HMAC(32) + len(4) + datos  →  cabecera 36 B
+    # ---- caminar el stream HMAC hasta el terminador
+    # bloque = HMAC(32) + len(4) + datos  →  cabecera de 36 B
+    p = fin + 64
     while True:
         blk = dump.read(off + p, 36)
         if len(blk) < 36:
-            return (hdr_estado + " / STREAM CORTADO", f"v{major}.{minor}")
+            return (kdbx_info.ESTADO_CORTADO, ver,
+                    min(p + len(blk), max(0, dump.size - off)))
         blen = struct.unpack_from("<I", blk, 32)[0]
         if blen == 0:
-            return ("KDBX4 ESTRUCTURA COMPLETA", f"v{major}.{minor}")
-        if blen > (64 << 20):           # defensa ante longitud corrupta
-            return (hdr_estado + " / STREAM CORRUPTO", f"v{major}.{minor}")
+            return kdbx_info.ESTADO_COMPLETA, ver, p + 36
+        if blen > kdbx_info.MAX_BLOQUE:
+            # longitud imposible → stream corrupto a partir de aquí
+            return kdbx_info.ESTADO_CORRUPTO, ver, p
         p += 36 + blen
         if p > MAX_STREAM:
-            return (hdr_estado + " / STREAM >128MiB", f"v{major}.{minor}")
+            return kdbx_info.ESTADO_GRANDE, ver, None
 
 
 def extraer(dump, off, tam=None):
-    """Extrae [0..tam) desde offset. tam=None → hasta terminador (+margen)."""
+    """Extrae [off, off+tam) del volcado.
+
+    `tam` es una longitud relativa a `off`, la misma que devuelve
+    `inspeccionar`. Si no se conoce el final se copia hasta el presupuesto.
+    """
     if tam is None:
-        estado, ver = inspeccionar(dump, off) or ("?", "?")
-        # calcula el fin exacto caminando de nuevo
-        head = dump.read(off, 1 << 20)
-        major = struct.unpack_from("<H", head, 10)[0]
-        fin, _campos = _tlvs(head, 12, major)
-        if major < 4:
-            return dump.read(off, MAX_STREAM)
-        p = fin + 64
-        while True:
-            blk = dump.read(off + p, 36)
-            if len(blk) < 36:
-                break
-            blen = struct.unpack_from("<I", blk, 32)[0]
-            if blen == 0:
-                return dump.read(off, p + 36 - off)
-            if blen > (64 << 20):
-                break
-            p += 36 + blen
-        return dump.read(off, min(MAX_STREAM, p - off + 4096))
+        res = inspeccionar(dump, off)
+        tam = res[2] if res and res[2] else MAX_STREAM
     return dump.read(off, tam)
+
+
+def describir_candidato(data):
+    """Una línea con cifrado, compresión y KDF del candidato, o ''."""
+    info = kdbx_info.analizar(data)
+    det = info.get("info")
+    if not det:
+        return ""
+    partes = [det["cifrado"], det["compresion"]]
+    kdf = det.get("kdf")
+    if kdf:
+        extra = ", ".join("%s=%s" % (k, v) for k, v in kdf.items()
+                          if k != "nombre")
+        partes.append("%s%s" % (kdf["nombre"], " (%s)" % extra if extra else ""))
+    return " · ".join(partes)
 
 
 # ------------------------------------------------------------------ main
@@ -151,12 +147,11 @@ def main():
     completos = incompletos = falsos = 0
     vistos = set()
     cont = 0
-    t0 = time.time()
 
     with open(csv_path, "w", newline="") as cf:
         w = csv.writer(cf)
         w.writerow(["archivo", "version", "bytes", "estado", "offset_dump",
-                    "phys", "sha256_cabecera"])
+                    "phys", "sha256"])
 
         for off in find_offsets(dump, KDBX):
             try:
@@ -165,23 +160,21 @@ def main():
                 continue
             if res is None:
                 continue
-            estado, ver = res
+            estado, ver, tam = res
             if estado.startswith("FALSA"):
                 falsos += 1
                 continue
 
-            es_completo = estado == "KDBX4 ESTRUCTURA COMPLETA"
+            es_completo = estado == kdbx_info.ESTADO_COMPLETA
             es_kdbx3 = estado.startswith("KDBX3 CANDIDATO")
             if not es_completo and not es_kdbx3 and not args.todos:
                 incompletos += 1
-                # aún así lo contamos, pero solo guardamos cabeceras OK
-                if "CABECERA" not in estado:
-                    continue
+                continue
 
-            data = extraer(dump, off)
+            data = extraer(dump, off, tam)
             if len(data) < 44:
                 continue
-            h = hashlib.sha256(data[:512]).hexdigest()
+            h = hashlib.sha256(data).hexdigest()
             if h in vistos:                 # deduplicar
                 continue
             vistos.add(h)
@@ -202,8 +195,11 @@ def main():
                         hex(phys) if phys is not None else "", h])
 
             if es_completo:
+                detalle = describir_candidato(data)
                 log(f"  ✅ {nombre}  {len(data)} B  {estado}  "
                     f"phys={hex(phys) if phys else '?'}")
+                if detalle:
+                    log(f"     {detalle}")
 
     dump.close()
     log("=== Fin .kdbx ===")
@@ -213,6 +209,8 @@ def main():
     log(f"  índice: {csv_path}")
     if completos:
         log("  → Confirme cada candidato abriéndolo con KeePassXC.")
+    if incompletos and not args.todos:
+        log("  → Use --todos para guardar también los candidatos incompletos.")
     return 0
 
 
